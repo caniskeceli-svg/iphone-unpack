@@ -13,7 +13,7 @@ for _ in $(seq 60); do
 done
 curl -fs http://127.0.0.1:18480/ | grep -q "iPhone Unpack"
 state="$(curl -fs http://127.0.0.1:18480/api/state)"
-echo "$state" | grep -q '"usb": true'       # all libimobiledevice programs are there
+echo "$state" | grep -q '"usb": "ready"'   # all libimobiledevice programs are there
 echo "$state" | grep -q '"copy": null'      # /copy was not mounted
 docker exec "$name" idevicebackup2 --version
 docker exec "$name" awk '/^Uid:/ { exit ($2 == 0) }' /proc/1/status   # the page does not run as root

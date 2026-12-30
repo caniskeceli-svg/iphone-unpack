@@ -136,6 +136,103 @@ def test_one_damaged_file_does_not_stop_the_rest(app):
     assert run(app).result["unpacked"]["new"] == 1
 
 
+def test_file_cut_so_that_its_padding_looks_valid(app):
+    content = b"A" * 111 + b"\x01" + b"B" * 5000  # the first 112 bytes end like a finished encrypted file
+    folder = make_backup(app.roots.backups, True, [(CAMERA, "Media/DCIM/100APPLE/IMG_0002.MOV", content, JUNE)])
+    from fake_backup import file_id
+    identity = file_id(CAMERA, "Media/DCIM/100APPLE/IMG_0002.MOV")
+    blob = folder / identity[:2] / identity
+    whole = blob.read_bytes()
+    blob.write_bytes(whole[:112])
+    job = run(app)
+    assert job.state == "problems" and job.result["unpacked"]["failed"] == 1 and tree(app.roots.output) == {}
+    blob.write_bytes(whole)
+    assert run(app).result["unpacked"]["new"] == 1
+    assert list(tree(app.roots.output).values()) == [content]
+
+
+def damage_chat_list(app, how):
+    from fake_backup import WHATSAPP, file_id
+    folder = make_backup(app.roots.backups, False)
+    identity = file_id(WHATSAPP, "ChatStorage.sqlite")
+    blob = folder / identity[:2] / identity
+    db = sqlite3.connect(folder / "Manifest.db")
+    if how == "garbage":
+        blob.write_bytes(b"not a database" * 1000)
+    elif how == "missing":
+        blob.unlink()
+    elif how == "bad entry":
+        db.execute("UPDATE Files SET file = 'x' WHERE fileID = ?", (identity,))
+    elif how == "absent":
+        db.execute("DELETE FROM Files WHERE fileID = ?", (identity,))
+    db.commit()
+    db.close()
+
+
+@pytest.mark.parametrize("how", ["garbage", "missing", "bad entry"])
+def test_unreadable_chat_list_skips_whatsapp_for_now(app, how):
+    damage_chat_list(app, how)
+    job = run(app, password="")
+    assert job.state == "problems" and "WhatsApp was skipped" in job.message
+    assert not any(k.startswith("WhatsApp") for k in tree(app.roots.output)) and job.result["unpacked"]["new"] == 6
+    make_backup(app.roots.backups, False)
+    assert run(app, password="").result["unpacked"]["new"] == 6
+    assert any("/Chats/Alex Example/" in k for k in tree(app.roots.output))
+
+
+def test_no_chat_list_at_all_still_unpacks(app):
+    damage_chat_list(app, "absent")
+    job = run(app, password="")
+    assert job.state == "done" and "no WhatsApp chat list" in job.result["notes"][0] and job.result["unpacked"]["new"] == 12
+
+
+def test_live_chat_list_may_be_shorter_than_listed(app):
+    from fake_backup import WHATSAPP
+    folder = make_backup(app.roots.backups, False)
+    db = sqlite3.connect(folder / "Manifest.db")
+    (identity, record), = db.execute("SELECT fileID, file FROM Files WHERE domain = ? AND relativePath = 'ChatStorage.sqlite'", (WHATSAPP,))
+    data = plistlib.loads(record)
+    data["$objects"][1]["Size"] += 4096
+    db.execute("UPDATE Files SET file = ? WHERE fileID = ?", (plistlib.dumps(data, fmt=plistlib.FMT_BINARY), identity))
+    db.commit()
+    db.close()
+    assert run(app, password="").state == "done"
+
+
+def test_unreadable_backup_is_named(app, monkeypatch):
+    folder = os.path.join(app.roots.backups, UDID)
+    assert app.state()["unreadable"] == []
+    real_open, real_scan = open, os.scandir
+
+    def no_open(path, *args, **kwargs):
+        if str(path).startswith(folder):
+            raise PermissionError(13, "Permission denied")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", no_open)
+    state = app.state()
+    assert state["unreadable"] == [folder] and state["backups"] == []
+    monkeypatch.undo()
+
+    def no_scan(path="."):
+        if str(path) == app.roots.backups:
+            raise PermissionError(13, "Permission denied")
+        return real_scan(path)
+
+    monkeypatch.setattr(os, "scandir", no_scan)
+    assert app.state()["unreadable"] == [app.roots.backups]
+
+
+@pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", lambda: 0)() == 0, reason="needs a normal Linux user")
+def test_unreadable_backup_for_real(app):
+    folder = Path(app.roots.backups, UDID)
+    folder.chmod(0)
+    try:
+        assert app.state()["unreadable"] == [str(folder)]
+    finally:
+        folder.chmod(0o700)
+
+
 def test_path_traversal_is_impossible(app, tmp_path):
     make_backup(app.roots.backups, True, [
         (LOCAL, "File Provider Storage/../../../../evil1.txt", b"1", JUNE),
@@ -164,7 +261,7 @@ def test_file_ids_cannot_point_outside_the_backup(app, tmp_path):
     db.close()
     job = run(app, password="")
     assert b"outside" not in tree(app.roots.output).values()
-    assert "1 entries" in job.result["notes"][0]
+    assert job.state == "problems" and "1 entries" in job.message
 
 
 def test_link_in_the_output_folder_is_not_followed(app, tmp_path):

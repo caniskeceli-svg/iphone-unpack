@@ -62,12 +62,23 @@ def is_backup(folder):
     return all(os.path.isfile(os.path.join(folder, n)) for n in ("Manifest.plist", "Manifest.db"))
 
 
+def can_read(path):
+    try:
+        with open(path, "rb"):
+            return True
+    except OSError:
+        return False
+
+
 def find_backups(root, depth=3):
-    """{path relative to root: description} for every backup up to a few folders deep."""
-    found = {}
+    """-> ({path relative to root: description}, [folders that cannot be read]), a few folders deep."""
+    found, closed = {}, []
 
     def look(folder, left):
         if is_backup(folder):
+            if not all(can_read(os.path.join(folder, n)) for n in ("Manifest.plist", "Manifest.db")):
+                closed.append(folder)
+                return
             found[os.path.relpath(folder, root).replace(os.sep, "/")] = describe(folder) | {"folder": folder}
             return
         if left == 0:
@@ -76,12 +87,13 @@ def find_backups(root, depth=3):
             with os.scandir(folder) as entries:
                 below = sorted(e.path for e in entries if e.is_dir(follow_symlinks=False) and not e.name.startswith("."))
         except OSError:
+            closed.append(folder)
             return
         for path in below:
             look(path, left - 1)
 
     look(str(root), depth)
-    return found
+    return found, closed
 
 
 class Backup:
@@ -122,8 +134,8 @@ class Backup:
         except sqlite3.Error:
             self.close()
             raise Problem("The backup's file list is damaged.") from None
-        self.unreadable = 0
-        self.notes = []
+        self.unreadable = set()  # ids of list entries that make no sense
+        self.notes, self.problems = [], []
 
     def __enter__(self):
         return self
@@ -149,12 +161,16 @@ class Backup:
                               info.encryption_key, info.protection_class)
                 utils.backup_file_path(self.folder, file_id)  # refuses ids that are not 40 hex digits
             except Exception:
-                self.unreadable += 1
+                self.unreadable.add(str(file_id))
                 continue
             yield entry
 
-    def extract(self, entry, target, check=lambda: None):
-        """Writes the plain content of one file to target, which must be in the private temp folder."""
+    def has(self, domain, path):
+        return self.db.execute("SELECT 1 FROM Files WHERE domain = ? AND relativePath = ?", (domain, path)).fetchone() is not None
+
+    def extract(self, entry, target, check=lambda: None, live=False):
+        """Writes the plain content of one file to target, which must be in the private temp folder.
+        live: a database that was in use during the backup; only for those the listed size may be wrong."""
         source = utils.backup_file_path(self.folder, entry.id)
         if entry.size == 0 and (entry.key is None or not os.path.exists(source)):
             open(target, "wb").close()
@@ -168,5 +184,6 @@ class Backup:
                 while block := src.read(CHUNK):
                     check()
                     dst.write(block)
-            if os.path.getsize(target) < entry.size:
-                raise ValueError("file is cut short")
+        # A cut encrypted file can still end in valid-looking padding, so the size decides.
+        if not live and os.path.getsize(target) < entry.size:
+            raise ValueError("file is cut short")

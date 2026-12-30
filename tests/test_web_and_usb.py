@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from fake_backup import PASSWORD, UDID, make_backup
-from iphone_unpack import usb
+from iphone_unpack import Problem, usb
 from iphone_unpack.app import App, Job
 from iphone_unpack.server import Server, host_allowed
 from test_unpack import tree
@@ -95,7 +95,8 @@ def test_requests_from_elsewhere_are_refused(client, roots, answers, headers):
 
 def test_rebound_name_cannot_read(client):
     assert client.send("GET", "/api/state", Host="evil.example")[0] == 403
-    assert client.send("GET", "/", Host="evil.example")[0] == 403
+    status, answer, _ = client.send("GET", "/", Host="evil.example")
+    assert status == 403 and '"evil.example" is not allowed' in answer["error"] and "IPHONE_UNPACK_HOSTS" in answer["error"]
 
 
 def test_host_names():
@@ -132,15 +133,57 @@ def plug_in(monkeypatch, mode):
 
 def test_without_the_programs_the_rest_works(client, monkeypatch):
     monkeypatch.setattr(usb, "command", lambda name: None)
-    assert client.send("GET", "/api/state")[1]["usb"] is False
+    assert client.send("GET", "/api/state")[1]["usb"] == "missing"
     status, error, _ = client.post("/api/phones", {})
     assert status == 409 and "not installed" in error["error"]
+
+
+def test_usb_switched_off(client, monkeypatch):
+    plug_in(monkeypatch, "normal")
+    assert client.send("GET", "/api/state")[1]["usb"] == "ready"
+    monkeypatch.setenv("USB", "0")
+    assert client.send("GET", "/api/state")[1]["usb"] == "off"
+    status, error, _ = client.post("/api/phones", {})
+    assert status == 409 and "switched off" in error["error"]
+
+
+def test_existing_backup_needs_confirmation(app, monkeypatch):
+    plug_in(monkeypatch, "normal")
+    before = tree(app.roots.backups)
+    assert app.phones()[0]["existing"] == "complete"
+    with pytest.raises(Problem, match="updates it in place"):
+        app.make_backup(UDID, False)
+    with pytest.raises(Problem, match="switched off"):
+        app.make_backup(UDID, False, True, copy_first=True)
+    assert tree(app.roots.backups) == before
+    app.settings.save_setup({**app.settings.data["defaults"], "copy": {"on": True, "folder": ""}})
+    monkeypatch.setattr("iphone_unpack.app.usb.make_backup", lambda *_: (_ for _ in ()).throw(Problem("interrupted")))
+    job = app.run(Job("Backup"), app.make_backup(UDID, False, True, copy_first=True))
+    assert job.state == "failed"
+    saved = next(Path(app.roots.copy, UDID).iterdir()) / UDID  # the old backup was copied before the run
+    assert {f"{UDID}/{k}": v for k, v in tree(saved).items()} == before
+
+
+def test_failed_first_copy_leaves_the_backup_alone(app, monkeypatch):
+    app.settings.save_setup({**app.settings.data["defaults"], "copy": {"on": True, "folder": ""}})
+    started = []
+    monkeypatch.setattr("iphone_unpack.app.usb.make_backup", lambda *_: started.append(1))
+    monkeypatch.setattr("iphone_unpack.app.copy_backup", lambda *_: (_ for _ in ()).throw(Problem("disk trouble")))
+    job = app.run(Job("Backup"), app.make_backup(UDID, False, True, copy_first=True))
+    assert job.state == "failed" and "disk trouble" in job.message and not started
+
+
+def test_interrupted_backup_says_what_it_means(app, monkeypatch):
+    plug_in(monkeypatch, "halfway")
+    job = app.run(Job("Backup"), app.make_backup(UDID, False, True))
+    assert job.state == "failed" and "cannot be unpacked until" in job.message
+    assert app.phones()[0]["existing"] == "unfinished"
 
 
 def test_backup_from_the_stand_in(app, monkeypatch):
     plug_in(monkeypatch, "normal")
     assert usb.phones() == [{"device": UDID, "paired": True, "name": "Test Phone", "ios": "18.5", "encrypted": True}]
-    job = app.run(Job("Backup"), app.make_backup(UDID, True))
+    job = app.run(Job("Backup"), app.make_backup(UDID, True, True))
     assert job.state == "done", job.message
     assert job.result["backup_made"] == UDID and job.done == 100
 
@@ -148,13 +191,13 @@ def test_backup_from_the_stand_in(app, monkeypatch):
 @pytest.mark.parametrize("mode, text", [("broken", "error 105"), ("unencrypted", "encryption is off")])
 def test_backup_that_fails(app, monkeypatch, mode, text):
     plug_in(monkeypatch, mode)
-    job = app.run(Job("Backup"), app.make_backup(UDID, False))
+    job = app.run(Job("Backup"), app.make_backup(UDID, False, True))
     assert job.state == "failed" and text in job.message
 
 
 def test_backup_can_be_cancelled(app, monkeypatch):
     plug_in(monkeypatch, "slow")
-    job = app.start("Backup", app.make_backup(UDID, False))
+    job = app.start("Backup", app.make_backup(UDID, False, True))
     for _ in range(200):
         if job.done == 41:
             break

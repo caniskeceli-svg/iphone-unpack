@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -166,6 +167,22 @@ def test_copy_is_dated_verified_and_shares_unchanged_files(app):
     assert os.path.samefile(twin, Path(second["folder"], UDID, twin.parent.name, twin.name))
 
 
+def test_damaged_file_in_the_last_copy_is_replaced_and_reported(app):
+    turn_copy_on(app)
+    first = Path(app.run(Job("copy"), app.copy(UDID)).result["copy"]["folder"])
+    victim = next((first / UDID).glob("??/*"))
+    info = victim.stat()
+    victim.write_bytes(b"\xff" * info.st_size)  # same size and time, other content
+    os.utime(victim, ns=(info.st_atime_ns, info.st_mtime_ns))
+    job = app.run(Job("copy"), app.copy(UDID))
+    result = job.result["copy"]
+    assert job.state == "problems" and "1 files in the previous second copy are damaged" in job.message
+    assert (result["damaged"], result["copied"]) == (1, 1) and result["shared"] == result["checked"] - 1
+    assert tree(Path(result["folder"], UDID)) == tree(Path(app.roots.backups, UDID))
+    again = app.run(Job("copy"), app.copy(UDID))
+    assert again.state == "done" and again.result["copy"]["unchanged"] and again.result["copy"]["checked"] == result["checked"]
+
+
 def test_copy_without_hard_links(app, monkeypatch):
     turn_copy_on(app)
     app.run(Job("copy"), app.copy(UDID))
@@ -222,6 +239,27 @@ def test_no_copy_folder_connected(roots, answers):
     answers["copy"] = {"on": True, "folder": ""}
     with pytest.raises(Problem, match="connected"):
         app.settings.save_setup(answers)
+
+
+def test_setup_creates_missing_folders_but_not_the_copies_disk(tmp_path, capsys):
+    base = [f"--{n}={tmp_path / n}" for n in ("backups", "output", "data")]
+    assert cli.main([*base, "list"]) == 1 and "iphone-unpack setup" in capsys.readouterr().err
+    assert cli.main([*base, f"--copies={tmp_path / 'disk'}", "setup", "--copy", "."]) == 1
+    assert "connect that disk" in capsys.readouterr().err and not (tmp_path / "disk").exists()
+    assert cli.main([*base, "setup", "--no-copy"]) == 0
+    assert (tmp_path / "backups").is_dir() and (tmp_path / "output").is_dir()
+
+
+def test_command_line_exit_code_for_unreadable_entries(app, capsys):
+    folder = make_backup(app.roots.backups, False)
+    db = sqlite3.connect(folder / "Manifest.db")
+    db.execute("UPDATE Files SET file = 'x' WHERE relativePath LIKE '%IMG_0002%'")
+    db.commit()
+    db.close()
+    r = app.roots
+    base = ["--backups", r.backups, "--output", r.output, "--data", r.data]
+    assert cli.main([*base, "unpack", UDID]) == 1
+    assert "1 entries" in capsys.readouterr().err
 
 
 def test_command_line(roots):

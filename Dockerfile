@@ -14,7 +14,7 @@ RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/usb-watch.sh \
     && mkdir -p /backups /output /data /copy \
     && rm -rf /var/lib/lockdown && ln -s /data/lockdown /var/lib/lockdown
 
-ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 USB=0 \
     IPHONE_UNPACK_CONTAINER=1 IPHONE_UNPACK_ADDRESS=0.0.0.0 IPHONE_UNPACK_PORT=8480 \
     IPHONE_UNPACK_BACKUPS=/backups IPHONE_UNPACK_OUTPUT=/output IPHONE_UNPACK_COPIES=/copy IPHONE_UNPACK_DATA=/data
 

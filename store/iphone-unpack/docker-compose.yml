@@ -7,7 +7,7 @@ services:
       TZ: ${TZ}
       PUID: ${PUID}
       PGID: ${PGID}
-      USB: "1"
+      USB: "0"
       IPHONE_UNPACK_HOSTS: ${DEVICE_DOMAIN_NAME}
       # What the setup page suggests; the person can change it there.
       IPHONE_UNPACK_PHOTOS: pictures/iPhone
@@ -19,6 +19,3 @@ services:
       - ${APP_DATA_DIR}/copies:/copy
       - ${PICTURES_DIR}:/output/pictures
       - ${DOCUMENTS_DIR}:/output/documents
-      - /dev/bus/usb:/dev/bus/usb
-    device_cgroup_rules:
-      - "c 189:* rmw"

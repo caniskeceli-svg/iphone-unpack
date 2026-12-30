@@ -12,17 +12,16 @@ web:
 description: >-
   Takes an iPhone or iPad backup and puts its photos, videos, WhatsApp files, voice memos and documents into your
   Pictures and Documents folders. Works with encrypted and unencrypted backups made by Finder, iTunes or Apple Devices:
-  put the backup folder into this app's "backups" folder. It can also back up a phone plugged into the server by USB.
+  copy the backup folder into this app's "backups" folder.
 
 
   On first start it asks where each kind of file should go and whether you want a second, checked copy of the backup.
   A second run adds only new files. It never overwrites or deletes what it unpacked, and it never shows or saves messages.
 
 
-  The USB backup has not been tested with a real phone yet. If it does not find yours, make the backup on a computer.
+  If you open it by another name, such as a Tailscale name or your own domain, it answers that the name is not allowed.
+  Add that name to IPHONE_UNPACK_HOSTS in the app's settings file (docker-compose.yml), or use the server's IP address.
 developer: "caniskeceli-svg"
 website: https://github.com/caniskeceli-svg/iphone-unpack
 repo: https://github.com/caniskeceli-svg/iphone-unpack
 submitter: "caniskeceli-svg"
-extraAccess: >-
-  It uses the server's USB ports (/dev/bus/usb) to back up a phone you plug in. Everything else works without it.

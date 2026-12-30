@@ -61,10 +61,14 @@ def whatsapp(backup, temp):
         top = ("WhatsApp Business",) if business else ()
         try:
             chats = _chat_list(backup, mine, temp)
-        except (sqlite3.Error, OSError, ValueError):
+        except (sqlite3.Error, OSError, ValueError, KeyError) as error:
+            # Filing everything as "Not linked to a chat" would be permanent, so wait for a readable list.
+            backup.problems.append(f"{'WhatsApp Business' if business else 'WhatsApp'} was skipped: its chat list could not be "
+                                   f"read ({type(error).__name__}). Make a new backup and try again.")
+            continue
+        if mine and chats is None:
+            backup.notes.append("This backup holds no WhatsApp chat list, so WhatsApp files are not sorted by chat.")
             chats = {}
-        if mine and not chats:
-            backup.notes.append("WhatsApp's chat list could not be read, so its files are not sorted by chat.")
         for domain in mine:
             pattern = domain.replace("%", "_")
             for e in backup.entries(pattern, "%"):
@@ -87,20 +91,24 @@ def whatsapp(backup, temp):
 
 
 def _chat_list(backup, domains, temp):
-    """{media path: (group, chat folder, sender, time)} from WhatsApp's own list. Message text is never read."""
+    """{media path: (group, chat folder, sender, time)} from WhatsApp's own list, or None when the
+    backup has no such list. Raises when it is there but cannot be read. Message text is never read."""
     path = os.path.join(temp, "chats.sqlite")
     for domain in domains:
+        if not backup.has(domain, "ChatStorage.sqlite"):
+            continue
         for name in ("ChatStorage.sqlite", "ChatStorage.sqlite-wal"):
             target = path + name.removeprefix("ChatStorage.sqlite")
             if os.path.exists(target):
                 os.unlink(target)
             for e in backup.entries(domain, name):
-                if e.path == name:
-                    backup.extract(e, target)
-        if os.path.exists(path):
-            break
+                if e.path == name and e.domain == domain:
+                    backup.extract(e, target, live=True)
+            if backup.has(domain, name) and not os.path.exists(target):
+                raise ValueError("unreadable entry")
+        break
     else:
-        return {}
+        return None
     db = sqlite3.connect(path)
     try:
         return _read_chats(db)

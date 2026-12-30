@@ -9,6 +9,7 @@ import threading
 
 from . import Problem, __version__, usb
 from .app import App, Job
+from .backup import find_backups
 from .server import serve
 from .settings import KINDS, LAYOUTS, Roots, suggestion
 
@@ -55,6 +56,9 @@ def parser():
     sub.add_parser("pair", help="connect to a phone").add_argument("device")
     s = sub.add_parser("backup", help="back up a phone on USB")
     s.add_argument("device")
+    s.add_argument("--update-existing", action="store_true",
+                   help="allow updating this phone's existing backup in place; it is unusable while a run is unfinished")
+    s.add_argument("--copy-first", action="store_true", help="make the second copy of the existing backup first")
     s.add_argument("--full", action="store_true", help="copy everything again instead of only what changed")
     return p
 
@@ -121,7 +125,7 @@ def show_result(job):
     if "copy" in result:
         c = result["copy"]
         print(f"Second copy: {c['folder']}" + (" (nothing changed)" if c["unchanged"] else
-              f", {c['copied']} files copied, {c['shared']} unchanged files shared"))
+              f", {c['copied']} files copied, {c['shared']} unchanged files shared") + f". Checked: {c['checked']} files.")
     for note in result.get("notes", ()):
         print("Note:", note)
     if job.message:
@@ -165,14 +169,23 @@ def run(args):
     container = os.environ.get("IPHONE_UNPACK_CONTAINER") == "1"
     if container and copies and not os.path.ismount(copies):
         copies = None  # the optional mount was left out
+    if args.command == "setup":  # not the copies folder: its disk may just not be connected
+        for name in ("backups", "output"):
+            if not os.path.isdir(full[name]):
+                os.makedirs(full[name])
+                print(f"Created {full[name]}")
     app = App(Roots(**full, copy=copies, container=container))
     if args.command == "serve":
         serve(app, args.address, args.port, os.environ.get("IPHONE_UNPACK_HOSTS", "").split(","),
               os.environ.get("IPHONE_UNPACK_PAGE_PASSWORD", ""))
     elif args.command == "list":
-        for backup_id, b in app.backups().items():
+        found, closed = find_backups(app.roots.backups)
+        for folder in closed:
+            print(f"{folder} cannot be read. Check its owner.", file=sys.stderr)
+        for backup_id, b in found.items():
             print(f"{backup_id}\t{b['name']}\tiOS {b['ios']}\t{b['date']}\t{'encrypted' if b['encrypted'] else 'NOT encrypted'}"
                   f"{'' if b['complete'] else ', NOT finished'}")
+        return 1 if closed else 0
     elif args.command == "setup":
         now = app.settings.data
         start = {**now["defaults"], "copy": now["copy"]} if now else suggestion()
@@ -191,14 +204,14 @@ def run(args):
     elif args.command == "copy":
         return run_job(app, "Second copy", app.copy(args.backup))
     elif args.command == "phones":
-        for p in usb.phones():
+        for p in app.phones():
             state = "connected" if p["paired"] else "not trusted yet: run 'pair'"
             encrypted = {True: "encrypted backups", False: "backup encryption is OFF", None: ""}[p["encrypted"]]
             print(f"{p['device']}\t{p['name']}\t{state}\t{encrypted}")
     elif args.command == "pair":
         print(usb.pair(args.device))
     elif args.command == "backup":
-        return run_job(app, "Backup", app.make_backup(args.device, args.full))
+        return run_job(app, "Backup", app.make_backup(args.device, args.full, args.update_existing, args.copy_first))
     return 0
 
 

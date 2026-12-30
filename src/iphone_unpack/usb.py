@@ -26,11 +26,18 @@ def command(name):
     return [path] if path else None
 
 
+def switched_off():
+    """USB=0 is for servers where the container cannot reach USB anyway."""
+    return os.environ.get("USB") == "0"
+
+
 def missing():
     return [p for p in PROGRAMS if command(p) is None]
 
 
 def _ask(name, *args, timeout=20):
+    if switched_off():
+        raise Problem("USB backups are switched off here. Unpacking still works.")
     start = command(name)
     if start is None:
         raise Problem("The programs for USB backups (libimobiledevice) are not installed. Unpacking still works.")
@@ -130,8 +137,22 @@ def _stop(proc):
         threading.Thread(target=insist, daemon=True).start()
 
 
+def existing(udid, root):
+    """'' when there is no backup of this phone yet, else 'complete' or 'unfinished'."""
+    folder = os.path.join(root, check_udid(udid))
+    try:
+        if not os.path.isdir(folder) or not os.listdir(folder):
+            return ""
+    except OSError:
+        raise Problem(f"{folder} cannot be read. Check its owner.") from None
+    return "complete" if is_backup(folder) and describe(folder)["complete"] else "unfinished"
+
+
+HALFWAY = "The backup of this phone is now unfinished and cannot be unpacked until a new backup run finishes."
+
+
 def make_backup(udid, root, full, job):
-    """Runs idevicebackup2. Returns the backup's folder."""
+    """Runs idevicebackup2, which updates an existing backup of the phone in place. Returns the backup's folder."""
     check_udid(udid)
     start = command("idevicebackup2")
     phone = next((p for p in phones() if p["device"] == udid), None)
@@ -176,12 +197,12 @@ def make_backup(udid, root, full, job):
             proc.wait()
         close()
     if job.cancelled:
-        raise Cancelled
+        raise Cancelled("Cancelled. " + HALFWAY if existing(udid, root) == "unfinished" else "")
     folder = os.path.join(root, udid)
     if proc.returncode != 0 or "Backup Successful" not in text or not is_backup(folder) or not describe(folder)["complete"]:
         code = re.search(r"(?:ErrorCode|Error Code) (-?\d+)", text)
         raise Problem("The backup did not finish" + (f" (error {code[1]})" if code else "") +
-                      ". Unlock the phone, keep it plugged in and try again. An unfinished backup continues where it stopped.")
+                      ". Unlock the phone, keep it plugged in and try again." + (" " + HALFWAY if existing(udid, root) == "unfinished" else ""))
     if not describe(folder)["encrypted"]:
         raise Problem("The phone made a backup without encryption. " + HOW_TO_ENCRYPT)
     return folder

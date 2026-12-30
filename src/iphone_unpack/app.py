@@ -74,7 +74,7 @@ class App:
     def __init__(self, roots):
         os.makedirs(roots.data, exist_ok=True)
         if not os.path.isdir(roots.backups):
-            raise Problem(f"The backups folder {roots.backups} does not exist.")
+            raise Problem(f"The backups folder {roots.backups} does not exist. Create it, or run: iphone-unpack setup")
         self.roots = roots
         self.settings = Settings(roots)
         self.job = None
@@ -87,8 +87,8 @@ class App:
             with FileLock(os.path.join(self.roots.data, "job.lock")):
                 job.result = work(job)
             job.state = "problems" if job.message else "done"
-        except Cancelled:
-            job.state, job.message = "cancelled", "Cancelled. What was finished before stays."
+        except Cancelled as cancelled:
+            job.state, job.message = "cancelled", str(cancelled) or "Cancelled. What was finished before stays."
         except Problem as problem:
             job.state, job.message = "failed", str(problem)
         except Exception as error:
@@ -106,7 +106,7 @@ class App:
 
     # ------------------------------------------------------------ backups
     def backups(self):
-        return find_backups(self.roots.backups)
+        return find_backups(self.roots.backups)[0]
 
     def backup(self, backup_id):
         found = self.backups().get(backup_id) if isinstance(backup_id, str) else None
@@ -143,7 +143,8 @@ class App:
                 job.check()
                 job.update(step="Counting files")
                 counts = summary(select(backup, choices, temp), self._done_list(found["device"]))
-                return {"preview": counts, "notes": self._notes(backup), "backup": backup_id}
+                self._report(backup, job)
+                return {"preview": counts, "notes": backup.notes, "backup": backup_id}
         return work
 
     def unpack(self, backup_id, password):
@@ -164,17 +165,24 @@ class App:
                 job.update(step="Counting files")
                 items = select(backup, choices, temp)
                 stats = unpack(backup, items, targets, self._done_list(found["device"]), temp, job)
-                result = {"unpacked": stats, "notes": self._notes(backup), "backup": backup_id}
+                result = {"unpacked": stats, "notes": backup.notes, "backup": backup_id}
+                self._report(backup, job)
             if stats["failed"]:
-                job.message = f"{stats['failed']} files could not be unpacked. They are tried again next time."
+                self._add(job, f"{stats['failed']} files could not be unpacked. They are tried again next time.")
             self._second_copy(found["folder"], job, result)
             return result
         return work
 
     @staticmethod
-    def _notes(backup):
-        extra = [f"{backup.unreadable} entries in the backup's file list could not be read."] if backup.unreadable else []
-        return backup.notes + extra
+    def _add(job, text):
+        """A job with a message ends as 'problems', not as 'done'."""
+        job.message = f"{job.message} {text}".strip()
+
+    def _report(self, backup, job):
+        for problem in backup.problems:
+            self._add(job, problem)
+        if backup.unreadable:
+            self._add(job, f"{len(backup.unreadable)} entries in the backup's file list could not be read, so those files are missing.")
 
     def _copy_target(self, folder):
         self.settings.require()
@@ -190,10 +198,17 @@ class App:
         """After other work: a failure here must be loud, but does not undo that work."""
         try:
             if target := self._copy_target(folder):
-                result["copy"] = copy_backup(folder, target, job)
+                result["copy"] = self._copy_now(folder, target, job)
         except (Problem, OSError) as error:
             reason = str(error) if isinstance(error, Problem) else f"{type(error).__name__}: {error.strerror}"
-            job.message = " ".join(filter(None, (job.message, f"The second copy FAILED: {reason}")))
+            self._add(job, f"The second copy FAILED: {reason}")
+
+    def _copy_now(self, folder, target, job):
+        made = copy_backup(folder, target, job)
+        if made["damaged"]:
+            self._add(job, f"{made['damaged']} files in the previous second copy are damaged. The new copy has good ones. "
+                           "Check that disk.")
+        return made
 
     def copy(self, backup_id):
         folder = self.backup(backup_id)["folder"]
@@ -202,14 +217,26 @@ class App:
             raise Problem("The second copy is switched off. Turn it on in Settings.")
 
         def work(job):
-            return {"copy": copy_backup(folder, self._copy_target(folder), job)}
+            return {"copy": self._copy_now(folder, self._copy_target(folder), job)}
         return work
 
-    def make_backup(self, udid, full):
+    def phones(self):
+        return [p | {"existing": usb.existing(p["device"], self.roots.backups)} for p in usb.phones()]
+
+    def make_backup(self, udid, full, update_existing=False, copy_first=False):
         self.settings.require()
-        usb.check_udid(udid)
+        there = usb.existing(udid, self.roots.backups)
+        if there and not update_existing:
+            raise Problem("There is already a backup of this phone. A new run updates it in place, and if that run is "
+                          "interrupted the backup cannot be used until a later run finishes. Confirm that you want this "
+                          "(on the command line: --update-existing), and make a second copy first if you can (--copy-first).")
+        if copy_first and not self.settings.data["copy"]["on"]:
+            raise Problem("The second copy is switched off. Turn it on in Settings.")
 
         def work(job):
+            old = os.path.join(self.roots.backups, udid)
+            if copy_first and there == "complete":  # a failure here stops the job before the old backup is touched
+                self._copy_now(old, self._copy_target(old), job)
             folder = usb.make_backup(udid, self.roots.backups, bool(full), job)
             result = {"backup_made": os.path.basename(folder)}
             self._second_copy(folder, job, result)
@@ -241,7 +268,8 @@ class App:
 
     def state(self):
         backups = []
-        for backup_id, b in self.backups().items():
+        found, closed = find_backups(self.roots.backups)
+        for backup_id, b in found.items():
             backups.append({"id": backup_id, **{k: b[k] for k in ("device", "name", "ios", "date", "encrypted", "complete")},
                             "ready": self.settings.device(b["device"]) is not None,
                             "choices": self.settings.device_suggestion(b["device"], b["name"])})
@@ -253,6 +281,7 @@ class App:
             "layouts": LAYOUTS,
             "roots": {"backups": self.roots.backups, "output": self.roots.output, "copy": self.roots.copy},
             "backups": backups,
-            "usb": not usb.missing(),
+            "unreadable": closed,
+            "usb": "off" if usb.switched_off() else "missing" if usb.missing() else "ready",
             "job": self.job.view() if self.job else None,
         }

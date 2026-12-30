@@ -2,6 +2,7 @@
 
 <copy folder>/<date>/<backup folder>/...   and <date>/SHA256SUMS (check it with: sha256sum -c SHA256SUMS)
 Files that did not change since the last copy share its disk space through hard links where the disk allows it.
+Each of those is read again and compared with its recorded hash first; a damaged one is copied fresh from the backup.
 """
 
 import os
@@ -61,8 +62,21 @@ def copy_backup(source, target, job):
     if finished:
         last = os.path.join(target, finished[-1])
         old_top, old, old_sums = os.path.join(last, top), tree(os.path.join(last, top)), read_sums(last, top)
-        if old == want and old_sums.keys() == want.keys():
-            return {"folder": last, "copied": 0, "shared": 0, "unchanged": True}
+    link = {r for r in want if old.get(r) == want[r] and r in old_sums}
+    damaged = set()
+    job.update(step="Second copy: checking the previous one", done=0, total=len(link))
+    for n, rel in enumerate(sorted(link)):
+        job.check()
+        job.update(done=n)
+        try:
+            good = sha256(os.path.join(old_top, rel), job.check) == old_sums[rel]
+        except OSError:
+            good = False
+        if not good:
+            damaged.add(rel)
+    link -= damaged
+    if finished and len(link) == len(want) == len(old):
+        return {"folder": last, "copied": 0, "shared": 0, "checked": len(want), "damaged": 0, "unchanged": True}
 
     unfinished = [n for n in names if n.endswith(".partial") and DATED.fullmatch(n.removesuffix(".partial"))]
     work = os.path.join(target, unfinished[-1] if unfinished
@@ -73,7 +87,6 @@ def copy_backup(source, target, job):
     for rel in [r for r in have if have[r] != want.get(r)]:  # only inside our own unfinished copy
         remove_quietly(os.path.join(work_top, rel))
         del have[rel]
-    link = {r for r in want if old.get(r) == want[r] and r in old_sums}
     need = sum(size for r, (size, _) in want.items() if r not in link and r not in have)
     free = shutil.disk_usage(target).free
     if free < need + SPARE:
@@ -124,4 +137,4 @@ def copy_backup(source, target, job):
         final = f"{work.removesuffix('.partial')}_{n}"
         n += 1
     os.rename(long_path(work), long_path(final))
-    return {"folder": final, "copied": copied, "shared": shared, "unchanged": False}
+    return {"folder": final, "copied": copied, "shared": shared, "checked": len(want), "damaged": len(damaged), "unchanged": False}

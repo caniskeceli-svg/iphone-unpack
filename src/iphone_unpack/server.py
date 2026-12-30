@@ -64,7 +64,9 @@ class Handler(BaseHTTPRequestHandler):
         """Host, cross-site and optional page password checks. Replies itself when the answer is no."""
         srv = self.server
         if not host_allowed(self.headers.get("Host"), srv.hosts):
-            self.reply(403, {"error": "This address is not allowed. Add its name to IPHONE_UNPACK_HOSTS."})
+            name = host_of(self.headers.get("Host") or "")[:200]
+            self.reply(403, {"error": f'The name "{name}" is not allowed here. Add it to the setting IPHONE_UNPACK_HOSTS and restart, '
+                                      "or open this page by the server's IP address."})
             return False
         if srv.page_password:
             given = self.headers.get("Authorization", "")
@@ -161,9 +163,10 @@ ACTIONS = {
     "/api/setup": lambda app, b: app.settings.save_setup(b),
     "/api/check-device": lambda app, b: app.settings.check_device(b)[1],
     "/api/device": lambda app, b: app.settings.save_device(*_device(app, b), b),
-    "/api/phones": lambda app, b: usb.phones(),
+    "/api/phones": lambda app, b: app.phones(),
     "/api/pair": lambda app, b: {"message": usb.pair(b.get("device"))},
-    "/api/backup": lambda app, b: app.start("Backup", app.make_backup(b.get("device"), b.get("full") is True)).view(),
+    "/api/backup": lambda app, b: app.start("Backup", app.make_backup(
+        b.get("device"), b.get("full") is True, b.get("update_existing") is True, b.get("copy_first") is True)).view(),
     "/api/preview": lambda app, b: app.start("Preview", app.preview(b.get("backup"), _password(b))).view(),
     "/api/unpack": lambda app, b: app.start("Unpack", app.unpack(b.get("backup"), _password(b))).view(),
     "/api/copy": lambda app, b: app.start("Second copy", app.copy(b.get("backup"))).view(),

@@ -108,7 +108,7 @@ class Settings:
         if not root:
             raise Problem("No folder for second copies is connected. See the README: mount one at /copy.")
         if not os.path.isdir(root):
-            raise Problem(f"The folder {root} is not connected.")
+            raise Problem(f"The folder {root} does not exist. If it is on another disk, connect that disk; otherwise create the folder.")
         path = os.path.join(root, *clean_folder(folder).split("/")) if folder else root
         if not is_inside(path, root):
             raise Problem("That folder leads outside the connected folder.")

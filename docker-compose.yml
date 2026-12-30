@@ -7,12 +7,12 @@ services:
       - "8480:8480"
     environment:
       TZ: Etc/UTC            # your time zone: decides the month of a photo
-      PUID: "1000"           # the user who should own the unpacked files (see: id -u, id -g)
-      PGID: "1000"
-      USB: "1"               # 0 if you never plug a phone into this server
+      PUID: ${PUID:?set it in the .env file, see the README}   # the user who owns the folders below
+      PGID: ${PGID:?set it in the .env file, see the README}
+      USB: "1"               # 0: no USB backups; host: use the server's own usbmuxd (see the README)
       # Asked by the browser (any user name). The page can start jobs, so do not leave it open to everyone.
       IPHONE_UNPACK_PAGE_PASSWORD: ${PAGE_PASSWORD:?choose one, for example in a .env file}
-      # IPHONE_UNPACK_HOSTS: unpack.example.com   # needed only when you open the page by such a name
+      # IPHONE_UNPACK_HOSTS: unpack.example.com   # needed when you open the page by such a name
     volumes:
       - ./data:/data         # settings, lists, temporary files while a job runs
       - ./backups:/backups   # iPhone backups: made here, or put here by you
