@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="token" content="{{TOKEN}}">
+<title>iPhone Unpack</title>
+<link rel="icon" href="icon.png">
+<style nonce="{{NONCE}}">
+:root { color-scheme: light dark; --line: light-dark(#d5d9de, #3b4148); --soft: light-dark(#5b6570, #a2abb5);
+  --bg: light-dark(#f5f6f7, #15181b); --card: light-dark(#fff, #1f2327); --main: light-dark(#0b6b57, #45b89b);
+  --on-main: light-dark(#fff, #06231c); --bad: light-dark(#a8261c, #ff9d92); --warn: light-dark(#fff3d6, #40351a); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); font: 16px/1.5 system-ui, sans-serif; }
+main { max-width: 44rem; margin: 0 auto; padding: 1rem 1rem 4rem; }
+header { display: flex; align-items: center; gap: .7rem; margin-bottom: 1rem; }
+header img { width: 36px; height: 36px; }
+h1 { font-size: 1.3rem; margin: 0; flex: 1; }
+h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
+section, .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; margin-bottom: 1rem; }
+section .card { margin: .8rem 0 0; }
+fieldset { border: 0; border-top: 1px solid var(--line); margin: 1rem 0 0; padding: .8rem 0 0; }
+legend { font-weight: 600; padding: 0; float: left; width: 100%; }
+legend + * { clear: both; }
+p { margin: .4rem 0; }
+.soft { color: var(--soft); font-size: .93rem; }
+.bad { color: var(--bad); font-weight: 600; }
+.warn { background: var(--warn); border-radius: 8px; padding: .6rem .8rem; }
+label { display: inline-flex; align-items: center; gap: .45rem; min-height: 2.6rem; margin-right: 1.2rem; }
+label.field { display: block; margin: .3rem 0; }
+input[type=radio], input[type=checkbox] { width: 1.2rem; height: 1.2rem; accent-color: var(--main); }
+input[type=text], input[type=password], select { width: 100%; font: inherit; padding: .55rem .6rem; border: 1px solid var(--soft);
+  border-radius: 7px; background: var(--card); color: inherit; }
+button { font: inherit; min-height: 2.75rem; padding: .45rem 1rem; border-radius: 7px; border: 1px solid var(--main);
+  background: transparent; color: var(--main); cursor: pointer; margin: .5rem .5rem 0 0; }
+button.main { background: var(--main); color: var(--on-main); font-weight: 600; }
+button:disabled { opacity: .5; cursor: default; }
+:focus-visible { outline: 3px solid var(--main); outline-offset: 2px; }
+table { border-collapse: collapse; width: 100%; margin: .5rem 0; }
+th, td { text-align: left; padding: .35rem .5rem .35rem 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; }
+progress { width: 100%; height: .8rem; accent-color: var(--main); }
+code { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<main>
+<header><img src="icon.png" alt=""><h1>iPhone Unpack</h1><button id="open-settings" hidden>Settings</button></header>
+<p id="error" class="bad" role="alert" hidden></p>
+
+<section id="job" aria-live="polite" hidden>
+  <h2 id="job-title"></h2>
+  <p id="job-step"></p>
+  <progress id="job-bar" max="1"></progress>
+  <div id="job-result"></div>
+  <button id="job-cancel">Cancel</button>
+</section>
+
+<section id="setup" hidden>
+  <h2>Where should things go?</h2>
+  <p class="soft">Nothing is written until you save these answers. You can change them later under Settings.</p>
+  <form id="setup-form"></form>
+</section>
+
+<div id="home" hidden>
+  <section>
+    <h2>1. Back up a phone (optional)</h2>
+    <p id="usb-missing" class="soft" hidden>The programs for USB backups (libimobiledevice) are not installed here. You can still unpack
+      a backup made by Finder, iTunes or Apple Devices.</p>
+    <div id="usb">
+      <p class="soft">Plug the phone into this server with a cable and unlock it.</p>
+      <button id="find-phones">Look for phones</button>
+      <div id="phones"></div>
+    </div>
+  </section>
+  <section>
+    <h2>2. Unpack a backup</h2>
+    <p class="soft">Backups in <code id="backups-root"></code>. A backup is only read, never changed.</p>
+    <div id="backups"></div>
+    <button id="refresh">Look again</button>
+  </section>
+</div>
+</main>
+
+<script nonce="{{NONCE}}">
+"use strict";
+const $ = id => document.getElementById(id);
+const token = document.querySelector("meta[name=token]").content;
+let state = null, timer = 0;
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter(c => c !== null && c !== undefined));
+  return node;
+}
+function size(bytes) {
+  if (bytes >= 1e12) return (bytes / 1e12).toFixed(1) + " TB";
+  if (bytes >= 1e9) return (bytes / 1e9).toFixed(1) + " GB";
+  return bytes >= 1e6 ? (bytes / 1e6).toFixed(1) + " MB" : Math.ceil(bytes / 1e3) + " KB";
+}
+function showError(text) { $("error").textContent = text || ""; $("error").hidden = !text; if (text) $("error").scrollIntoView({block: "nearest"}); }
+
+async function call(path, body) {
+  const options = body === undefined ? {} : {method: "POST", body: JSON.stringify(body),
+    headers: {"Content-Type": "application/json", "X-Token": token}};
+  let answer, data;
+  try { answer = await fetch(path, options); data = await answer.json(); }
+  catch { throw new Error("The server does not answer."); }
+  if (!answer.ok) throw new Error(data.error || "Something went wrong.");
+  return data;
+}
+async function act(button, work) {
+  showError("");
+  if (button) button.disabled = true;
+  try { return await work(); } catch (e) { showError(e.message); } finally { if (button) button.disabled = false; }
+}
+
+/* ---------- questions: where files go ---------- */
+let counter = 0;
+function yesNo(value, onChange) {
+  const name = "yn" + ++counter, box = el("div");
+  for (const [v, text] of [[true, "Yes"], [false, "No"]]) {
+    const input = el("input", {type: "radio", name, checked: value === v});
+    input.addEventListener("change", () => onChange(v));
+    box.append(el("label", {}, input, text));
+  }
+  return box;
+}
+function folderField(root, answer, which) {
+  const list = "folders" + ++counter, input = el("input", {type: "text", value: answer.folder, autocomplete: "off"});
+  input.setAttribute("list", list);
+  input.addEventListener("input", () => answer.folder = input.value);
+  const options = el("datalist", {id: list});
+  call("api/folders?for=" + which).then(names => options.append(...names.map(n => el("option", {value: n})))).catch(() => {});
+  return el("label", {className: "field"}, el("span", {className: "soft"}, "Folder below ", el("code", {}, root),
+    which === "copy" ? " (may be empty)" : ""), input, options);
+}
+/* Draws the questions into form. withCopy: the first question about the second copy. */
+function questions(form, answers, withCopy, save, close) {
+  const hints = {photos: "From the Camera Roll.", whatsapp: "Pictures, videos and documents, one folder per chat. Never the messages.",
+    files: "Voice memos and what is stored \"On My iPhone\" in the Files app."};
+  form.replaceChildren();
+  const result = el("div", {ariaLive: "polite"}), saveButton = el("button", {type: "button", className: "main", hidden: true}, "Save");
+  const changed = () => { result.replaceChildren(); saveButton.hidden = true; };
+  form.oninput = changed;
+  if (withCopy) {
+    const box = el("fieldset", {}, el("legend", {}, "Do you want a second copy of the iPhone backup somewhere else?"),
+      el("p", {className: "soft"}, "The copy is dated and checked. Older copies stay. Best on another disk."));
+    if (state.roots.copy) {
+      const folder = folderField(state.roots.copy, answers.copy, "copy");
+      folder.hidden = !answers.copy.on;
+      box.append(yesNo(answers.copy.on, v => { answers.copy.on = v; folder.hidden = !v; }), folder);
+    } else {
+      answers.copy.on = false;
+      box.append(el("p", {className: "warn"}, "No folder for second copies is connected, so the answer is No. To use this, mount a folder at /copy (see the README)."));
+    }
+    form.append(box);
+  }
+  for (const [kind, title] of Object.entries(state.kinds)) {
+    const folder = folderField(state.roots.output, answers[kind], "output");
+    folder.hidden = !answers[kind].on;
+    form.append(el("fieldset", {}, el("legend", {}, "Unpack " + title.toLowerCase().replace("whatsapp", "WhatsApp") + "?"),
+      el("p", {className: "soft"}, hints[kind]), yesNo(answers[kind].on, v => { answers[kind].on = v; folder.hidden = !v; }), folder));
+  }
+  const layout = el("fieldset", {}, el("legend", {}, "How should photos be sorted?")), name = "layout" + ++counter, row = el("div");
+  for (const [value, text] of Object.entries(state.layouts)) {
+    const input = el("input", {type: "radio", name, checked: answers.layout === value});
+    input.addEventListener("change", () => answers.layout = value);
+    row.append(el("label", {}, input, text));
+  }
+  layout.append(row);
+  form.append(layout);
+  const path = withCopy ? "setup" : "device";
+  const check = el("button", {type: "button", className: "main"}, "Check these folders");
+  check.onclick = () => act(check, async () => {
+    const checks = await call("api/check-" + path, answers), rows = [];
+    for (const [key, c] of Object.entries(checks)) rows.push(el("tr", {}, el("td", {}, state.kinds[key] || "Second copy"),
+      el("td", {}, el("code", {}, c.path), c.ok ? "" : el("div", {className: "bad"}, c.problem)),
+      el("td", {className: "n"}, c.ok ? size(c.free) + " free" : "")));
+    result.replaceChildren(rows.length ? el("table", {}, ...rows) : el("p", {}, "Nothing will be unpacked."));
+    if (withCopy && !answers.copy.on) result.append(el("p", {}, "No second copy will be made."));
+    if (checks.copy && checks.copy.ok && checks.copy.same_disk) result.append(el("p", {className: "warn"},
+      "The second copy would be on the same disk as the backup. If that disk fails, both are gone. Choose another disk if you can."));
+    result.append(el("p", {className: "soft"}, "If you change a folder later, files already unpacked stay where they are. Only new files go to the new folder."));
+    saveButton.hidden = !Object.values(checks).every(c => c.ok);
+  });
+  saveButton.onclick = () => act(saveButton, async () => { await call("api/" + path, answers); await save(); });
+  form.append(result, check, saveButton);
+  if (close) form.append(el("button", {type: "button", onclick: close}, "Close without saving"));
+  form.onsubmit = e => e.preventDefault();
+}
+function openSetup() {
+  const now = state.settings ? {...state.settings.defaults, copy: state.settings.copy} : state.suggestion;
+  $("setup").hidden = false; $("home").hidden = true; $("open-settings").hidden = true;
+  questions($("setup-form"), structuredClone(now), true, async () => { $("setup").hidden = true; await load(); },
+    state.ready ? () => { $("setup").hidden = true; load(); } : null);
+}
+
+/* ---------- backups ---------- */
+function backupCard(b) {
+  const card = el("div", {className: "card"});
+  card.append(el("h2", {}, b.name), el("p", {className: "soft"}, [b.ios && "iOS " + b.ios, b.date,
+    b.encrypted ? "encrypted" : "not encrypted", b.id].filter(Boolean).join(" · ")));
+  if (!b.complete) { card.append(el("p", {className: "bad"}, "This backup is not finished. Make it again before unpacking.")); return card; }
+  const form = el("form");
+  const choose = () => { form.hidden = false; questions(form, structuredClone({...b.choices, backup: b.id}), false, load, b.ready ? () => { form.hidden = true; } : null); };
+  if (!b.ready) {
+    const open = el("button", {type: "button", className: "main"}, "Choose folders");
+    open.onclick = () => { open.hidden = true; choose(); };
+    card.append(el("p", {}, "New phone: where should its files go?"), open, form);
+    if (state.backups.filter(x => !x.ready).length === 1) open.click();
+    return card;
+  }
+  const kinds = Object.keys(state.kinds).filter(k => b.choices[k].on);
+  card.append(el("table", {}, ...kinds.map(k => el("tr", {}, el("td", {}, state.kinds[k]), el("td", {}, el("code", {}, state.roots.output + "/" + b.choices[k].folder))))));
+  const password = el("input", {type: "password", autocomplete: "off", id: "pw" + ++counter});
+  if (b.encrypted) card.append(el("label", {className: "field"}, "Backup password", password),
+    el("p", {className: "soft"}, "The password you chose when you turned on backup encryption. It is used once and not stored."));
+  const go = (button, what) => act(button, async () => {
+    state.job = await call("api/" + what, {backup: b.id, password: password.value});
+    if (what === "unpack") password.value = "";
+    watch();
+  });
+  const preview = el("button", {type: "button"}, "Preview"), unpack = el("button", {type: "button", className: "main"}, "Unpack");
+  preview.onclick = () => go(preview, "preview");
+  unpack.onclick = () => go(unpack, "unpack");
+  const change = el("button", {type: "button", onclick: choose}, "Change folders");
+  card.append(preview, unpack, change);
+  if (state.settings.copy.on) {
+    const copy = el("button", {type: "button"}, "Make second copy now");
+    copy.onclick = () => act(copy, async () => { state.job = await call("api/copy", {backup: b.id}); watch(); });
+    card.append(copy);
+  }
+  form.hidden = true;
+  card.append(form);
+  return card;
+}
+
+/* ---------- phones ---------- */
+$("find-phones").onclick = () => act($("find-phones"), async () => {
+  $("phones").replaceChildren(el("p", {}, "Looking..."));
+  let phones = [];
+  try { phones = await call("api/phones", {}); } finally { $("phones").replaceChildren(); }
+  if (!phones.length) $("phones").append(el("p", {}, "No phone found. Check the cable, unlock the phone and look again. In a container, USB must be passed in; see the README."));
+  for (const p of phones) {
+    const card = el("div", {className: "card"}, el("h2", {}, p.name), el("p", {className: "soft"}, [p.ios && "iOS " + p.ios, p.device].filter(Boolean).join(" · ")));
+    if (!p.paired) {
+      const connect = el("button", {type: "button", className: "main"}, "Connect");
+      connect.onclick = () => act(connect, async () => { card.append(el("p", {}, (await call("api/pair", {device: p.device})).message)); });
+      card.append(el("p", {}, "This phone does not trust this server yet."), connect);
+    } else if (p.encrypted === false) {
+      card.append(el("p", {className: "warn"}, "Backup encryption is off on this phone. Turn it on once: in Finder (Mac) or Apple Devices (Windows) choose \"Encrypt local backup\". The README shows another way without a Mac or Windows PC."));
+    } else {
+      const full = el("input", {type: "checkbox"}), start = el("button", {type: "button", className: "main"}, "Back up now");
+      start.onclick = () => act(start, async () => { state.job = await call("api/backup", {device: p.device, full: full.checked}); watch(); });
+      card.append(el("p", {className: "soft"}, "The backup is encrypted with the backup password already set on the phone."),
+        el("label", {}, full, "Copy everything again (slower)"), el("div", {}, start));
+    }
+    $("phones").append(card);
+  }
+});
+
+/* ---------- running job ---------- */
+function drawJob() {
+  const j = state.job;
+  $("job").hidden = !j;
+  if (!j) return;
+  const running = j.state === "running", titles = {done: "finished", problems: "finished with problems", failed: "failed", cancelled: "cancelled"};
+  $("job-title").textContent = running ? j.title : j.title + " " + titles[j.state];
+  $("job-step").hidden = $("job-bar").hidden = $("job-cancel").hidden = !running;
+  $("job-cancel").disabled = j.cancelling;
+  if (running) {
+    $("job-step").textContent = j.cancelling ? "Cancelling..." : j.step + (j.total ? ": " + j.done + " of " + j.total : "...");
+    if (j.total) $("job-bar").value = j.done / j.total; else $("job-bar").removeAttribute("value");
+    $("job-result").replaceChildren();
+    return;
+  }
+  const out = [], r = j.result || {};
+  if (j.message) out.push(el("p", {className: j.state === "cancelled" ? "" : "bad"}, j.message));
+  if (r.preview) {
+    const rows = Object.entries(r.preview).map(([k, v]) => el("tr", {}, el("td", {}, state.kinds[k]), el("td", {className: "n"}, v.files + " (" + size(v.bytes) + ")"),
+      el("td", {className: "n"}, v.new + " (" + size(v.new_bytes) + ")")));
+    out.push(el("table", {}, el("tr", {}, el("th", {}, ""), el("th", {className: "n"}, "In the backup"), el("th", {className: "n"}, "Not unpacked yet")), ...rows),
+      el("p", {className: "soft"}, "Nothing was written. Files that are already in the chosen folder with the same content will be skipped."));
+  }
+  if (r.unpacked) out.push(el("p", {}, "New files: " + r.unpacked.new + " (" + size(r.unpacked.new_bytes) + "). Already there: " + r.unpacked.already_there + ". Failed: " + r.unpacked.failed + "."));
+  if (r.backup_made) out.push(el("p", {}, "The phone is backed up. You can unpack it below."));
+  if (r.copy) out.push(el("p", {}, r.copy.unchanged ? "Second copy: nothing changed since the last one, in " : "Second copy made and checked, in ", el("code", {}, r.copy.folder)));
+  for (const note of r.notes || []) out.push(el("p", {className: "warn"}, note));
+  $("job-result").replaceChildren(...out);
+}
+$("job-cancel").onclick = () => act($("job-cancel"), async () => { await call("api/cancel", {}); await poll(); });
+async function poll() {
+  clearTimeout(timer);
+  try {
+    const job = await call("api/job");
+    state.job = job.state ? job : null;
+    showError("");
+  } catch (e) { showError(e.message); timer = setTimeout(poll, 5000); return; }
+  drawJob();
+  if (state.job && state.job.state === "running") timer = setTimeout(poll, 1000);
+  else if (state.job && state.job.result && state.job.result.backup_made) load();
+}
+function watch() { drawJob(); $("job").scrollIntoView({block: "nearest"}); clearTimeout(timer); timer = setTimeout(poll, 400); }
+
+/* ---------- start ---------- */
+async function load() {
+  state = await call("api/state");
+  $("backups-root").textContent = state.roots.backups;
+  $("usb-missing").hidden = state.usb;
+  $("usb").hidden = !state.usb;
+  $("home").hidden = !state.ready;
+  $("open-settings").hidden = !state.ready;
+  drawJob();
+  if (!state.ready) { openSetup(); return; }
+  $("backups").replaceChildren(...(state.backups.length ? state.backups.map(backupCard)
+    : [el("p", {}, "No backup found. Put a backup folder there: it is the folder that holds Manifest.plist and Manifest.db.")]));
+  if (state.job && state.job.state === "running") watch();
+}
+$("open-settings").onclick = openSetup;
+$("refresh").onclick = () => act($("refresh"), load);
+act(null, load);
+</script>
+</body>
+</html>
